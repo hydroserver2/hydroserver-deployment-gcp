@@ -1,0 +1,225 @@
+name: Stage HydroServer Data from Source Environment
+run-name: Stage data · ${{ inputs.environment }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Enter an environment to stage data to. All existing data in it will be replaced.'
+        type: environment
+        required: true
+      confirm_environment:
+        description: 'Type the environment name again to confirm.'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: hydroserver-deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  validate-source-environment:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    env:
+      SOURCE_ENVIRONMENT: ${{ vars.SOURCE_ENVIRONMENT }}
+      PREVENT_DATA_DELETION: ${{ vars.PREVENT_DATA_DELETION }}
+    outputs:
+      source_environment: ${{ steps.fetch-source-environment.outputs.source_environment }}
+    steps:
+      - name: Confirm environment
+        shell: bash
+        env:
+          SELECTED_ENVIRONMENT: ${{ inputs.environment }}
+          TYPED_ENVIRONMENT: ${{ inputs.confirm_environment }}
+        run: |
+          if [ "$SELECTED_ENVIRONMENT" != "$TYPED_ENVIRONMENT" ]; then
+            echo "❌ Typed environment '$TYPED_ENVIRONMENT' doesn't match selected environment '$SELECTED_ENVIRONMENT'."
+            exit 1
+          fi
+          echo "✅ Environment confirmed: $SELECTED_ENVIRONMENT"
+
+      - name: Check PREVENT_DATA_DELETION
+        shell: bash
+        run: |
+          if [ "$PREVENT_DATA_DELETION" != "false" ]; then
+            echo "❌ PREVENT_DATA_DELETION is set to '$PREVENT_DATA_DELETION'. Staging data would replace this environment's data. Aborting."
+            exit 1
+          fi
+          echo "✅ PREVENT_DATA_DELETION is false. Proceeding."
+
+      - name: Check source environment
+        shell: bash
+        run: |
+          if [ -z "${SOURCE_ENVIRONMENT}" ]; then
+            echo "SOURCE_ENVIRONMENT is not set. Exiting workflow."
+            exit 1
+          else
+            echo "SOURCE_ENVIRONMENT is set to '${SOURCE_ENVIRONMENT}'."
+          fi
+      - name: Get source environment name
+        id: fetch-source-environment
+        shell: bash
+        run: |
+          echo "source_environment=$SOURCE_ENVIRONMENT" >> $GITHUB_OUTPUT
+
+  load-source-environment:
+    needs: validate-source-environment
+    runs-on: ubuntu-latest
+    environment: ${{ needs.validate-source-environment.outputs.source_environment }}
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+    outputs:
+      source_project_id: ${{ steps.set-source-project-id.outputs.source_project_id }}
+    steps:
+      - name: Set Source Project ID Output
+        id: set-source-project-id
+        shell: bash
+        run: |
+          echo "source_project_id=${GCP_PROJECT_ID}" >> "$GITHUB_OUTPUT"
+  
+  copy-media-bucket:
+    needs: load-source-environment
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    env:
+      SOURCE_ENVIRONMENT: ${{ vars.SOURCE_ENVIRONMENT }}
+      SOURCE_PROJECT_ID: ${{ needs.load-source-environment.outputs.source_project_id }}
+      TARGET_ENVIRONMENT: ${{ github.event.inputs.environment }}
+      TARGET_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      - name: Configure GCP Credentials
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up GCP SDK
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          version: '589.0.0'
+
+      - name: Copy Cloud Storage Media Objects
+        shell: bash
+        run: |
+          set -e
+          echo "📦 Copying media objects from source bucket to target..."
+      
+          SOURCE_BUCKET="gs://hs-media-${SOURCE_ENVIRONMENT}-${SOURCE_PROJECT_ID}"
+          TARGET_BUCKET="gs://hs-media-${TARGET_ENVIRONMENT}-${TARGET_PROJECT_ID}"
+      
+          echo "Source bucket: ${SOURCE_BUCKET}"
+          echo "Target bucket: ${TARGET_BUCKET}"
+      
+          if gcloud storage ls "${SOURCE_BUCKET}/**" 2>/dev/null | grep -q .; then
+            gcloud storage cp --recursive "${SOURCE_BUCKET}/*" "${TARGET_BUCKET}/"
+            echo "✅ Media bucket data copied successfully."
+          else
+            echo "ℹ️ Source bucket is empty, skipping copy."
+          fi
+
+    
+  restore-database-backup:
+    needs: load-source-environment
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    env:
+      SOURCE_ENVIRONMENT: ${{ vars.SOURCE_ENVIRONMENT }}
+      SOURCE_PROJECT_ID: ${{ needs.load-source-environment.outputs.source_project_id }}
+      TARGET_ENVIRONMENT: ${{ github.event.inputs.environment }}
+      TARGET_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      - name: Configure GCP Credentials
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up GCP SDK
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          version: '589.0.0'
+
+      - name: Restore Cloud SQL Backup
+        shell: bash
+        run: |
+          set -e
+          echo "🔄 Restoring Cloud SQL backup from ${SOURCE_ENVIRONMENT} to ${TARGET_ENVIRONMENT}..."
+
+          SOURCE_INSTANCE="hs-${SOURCE_ENVIRONMENT}"
+          TARGET_INSTANCE="hs-${TARGET_ENVIRONMENT}"
+
+          echo "Fetching latest backup for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}..."
+          BACKUP_ID=$(gcloud sql backups list \
+            --project="${SOURCE_PROJECT_ID}" \
+            --instance="${SOURCE_INSTANCE}" \
+            --sort-by="~endTime" \
+            --limit=1 \
+            --format="value(id)")
+
+          if [[ -z "$BACKUP_ID" ]]; then
+            echo "❌ No backups found for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}"
+            exit 1
+          fi
+
+          echo "Starting restore of backup ID ${BACKUP_ID} to ${TARGET_INSTANCE} in ${TARGET_PROJECT_ID}..."
+          gcloud sql backups restore "$BACKUP_ID" \
+            --backup-project="${SOURCE_PROJECT_ID}" \
+            --backup-instance="${SOURCE_INSTANCE}" \
+            --restore-instance="${TARGET_INSTANCE}" \
+            --project="${TARGET_PROJECT_ID}" \
+            --async
+
+          echo "Waiting for restore to complete..."
+          START_TIME=$(date +%s)
+          TIMEOUT=$((2 * 60 * 60))
+          
+          while true; do
+            STATUS=$(gcloud sql operations list \
+              --instance="${TARGET_INSTANCE}" \
+              --project="${TARGET_PROJECT_ID}" \
+              --filter="operationType:RESTORE_VOLUME" \
+              --sort-by="~startTime" \
+              --limit=1 \
+              --format="value(status)")
+          
+            if [[ "$STATUS" == "DONE" ]]; then
+              echo "✅ Restore finished."
+              break
+            elif [[ "$STATUS" == "PENDING" || "$STATUS" == "RUNNING" ]]; then
+              echo "Restore in progress..."
+            else
+              echo "❌ Unexpected status: $STATUS"
+              exit 1
+            fi
+            
+            CURRENT_TIME=$(date +%s)
+            ELAPSED=$((CURRENT_TIME - START_TIME))
+            if [[ $ELAPSED -ge $TIMEOUT ]]; then
+              echo "❌ Restore did not complete within 2 hours. Exiting."
+              exit 1
+            fi
+            
+            sleep 30
+          done
+
+          echo "🔑 Fetching staging DB password from Secret Manager..."
+          PASSWORD=$(gcloud secrets versions access latest \
+            --secret="hs-${TARGET_ENVIRONMENT}-database-password" \
+            --project="${TARGET_PROJECT_ID}")
+
+          echo "🔄 Resetting target DB password..."
+          gcloud sql users set-password "hsdbadmin" \
+            --instance="${TARGET_INSTANCE}" \
+            --password="${PASSWORD}" \
+            --project="${TARGET_PROJECT_ID}"
+
+          echo "✅ Database password reset successfully."

@@ -1,0 +1,85 @@
+name: Run HydroServer Setup Commands
+run-name: Management commands · ${{ inputs.environment }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Enter an environment to run setup commands for.'
+        type: environment
+        required: true
+      migrate:
+        description: 'Apply database migrations'
+        required: false
+        default: false
+        type: boolean
+      collectstatic:
+        description: 'Collect static files'
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      migrate:
+        type: boolean
+        required: false
+        default: false
+      collectstatic:
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  run-commands:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      GCP_REGION: ${{ vars.GCP_REGION }}
+    steps:
+      - name: Configure GCP Credentials
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up GCP SDK
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          version: '589.0.0'
+
+      - name: Run Django Management Commands
+        shell: bash
+        env:
+          ENV: ${{ inputs.environment }}
+          MIGRATE: ${{ inputs.migrate }}
+          COLLECTSTATIC: ${{ inputs.collectstatic }}
+        run: |
+          set -e
+          JOB_NAME="hs-init-${ENV}"
+
+          if [ "$MIGRATE" = "true" ]; then
+            echo "Running: python manage.py migrate"
+            gcloud run jobs execute "$JOB_NAME" \
+              --region="$GCP_REGION" \
+              --args="python manage.py migrate" \
+              --wait
+            echo "✅ migrate finished."
+          fi
+
+          if [ "$COLLECTSTATIC" = "true" ]; then
+            echo "Running: python manage.py collectstatic"
+            gcloud run jobs execute "$JOB_NAME" \
+              --region="$GCP_REGION" \
+              --args="python manage.py collectstatic --noinput" \
+              --wait
+            echo "✅ collectstatic finished."
+          fi

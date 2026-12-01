@@ -1,0 +1,207 @@
+# Custom IAM role for the HydroServer Terraform deployer service account.
+# Create it with:
+#   gcloud iam roles create hydroserverTerraform --project=<PROJECT_ID> --file=terraform-deployer-role.yaml
+# Update it after changing this file with:
+#   gcloud iam roles update hydroserverTerraform --project=<PROJECT_ID> --file=terraform-deployer-role.yaml
+title: HydroServer Terraform Deployer
+description: Provisions and manages HydroServer deployments from GitHub Actions.
+stage: GA
+includedPermissions:
+  # Service accounts (the Cloud Run service account, and impersonating the deployer for the Terraform backend)
+  - iam.serviceAccounts.actAs
+  - iam.serviceAccounts.create
+  - iam.serviceAccounts.delete
+  - iam.serviceAccounts.get
+  - iam.serviceAccounts.getAccessToken
+  - iam.serviceAccounts.list
+  - iam.serviceAccounts.update
+
+  # Project IAM bindings for the Cloud Run service account
+  - resourcemanager.projects.get
+  - resourcemanager.projects.getIamPolicy
+  - resourcemanager.projects.setIamPolicy
+
+  # Artifact Registry
+  - artifactregistry.repositories.create
+  - artifactregistry.repositories.delete
+  - artifactregistry.repositories.deleteArtifacts
+  - artifactregistry.repositories.downloadArtifacts
+  - artifactregistry.repositories.get
+  - artifactregistry.repositories.list
+  - artifactregistry.repositories.update
+  - artifactregistry.repositories.uploadArtifacts
+
+  # Cloud Storage (static and media buckets, Terraform state and saved plans)
+  - storage.buckets.create
+  - storage.buckets.delete
+  - storage.buckets.get
+  - storage.buckets.getIamPolicy
+  - storage.buckets.list
+  - storage.buckets.setIamPolicy
+  - storage.buckets.update
+  - storage.objects.create
+  - storage.objects.delete
+  - storage.objects.get
+  - storage.objects.list
+  - storage.objects.update
+
+  # Cloud SQL
+  - cloudsql.backupRuns.get
+  - cloudsql.backupRuns.list
+  - cloudsql.databases.create
+  - cloudsql.databases.delete
+  - cloudsql.databases.get
+  - cloudsql.databases.list
+  - cloudsql.databases.update
+  - cloudsql.instances.create
+  - cloudsql.instances.delete
+  - cloudsql.instances.get
+  - cloudsql.instances.list
+  - cloudsql.instances.restoreBackup
+  - cloudsql.instances.update
+  - cloudsql.users.create
+  - cloudsql.users.delete
+  - cloudsql.users.get
+  - cloudsql.users.list
+  - cloudsql.users.update
+
+  # Cloud Run
+  - run.executions.get
+  - run.executions.list
+  - run.jobs.create
+  - run.jobs.delete
+  - run.jobs.get
+  - run.jobs.list
+  - run.jobs.run
+  - run.jobs.runWithOverrides
+  - run.jobs.update
+  - run.operations.get
+  - run.operations.list
+  - run.services.create
+  - run.services.delete
+  - run.services.get
+  - run.services.getIamPolicy
+  - run.services.list
+  - run.services.setIamPolicy
+  - run.services.update
+  - run.workerpools.create
+  - run.workerpools.delete
+  - run.workerpools.get
+  - run.workerpools.list
+  - run.workerpools.update
+
+  # Secret Manager
+  - secretmanager.secrets.create
+  - secretmanager.secrets.delete
+  - secretmanager.secrets.get
+  - secretmanager.secrets.getIamPolicy
+  - secretmanager.secrets.list
+  - secretmanager.secrets.setIamPolicy
+  - secretmanager.secrets.update
+  - secretmanager.versions.access
+  - secretmanager.versions.add
+  - secretmanager.versions.destroy
+  - secretmanager.versions.enable
+  - secretmanager.versions.get
+  - secretmanager.versions.list
+
+  # Load balancer, Cloud CDN, and Cloud Armor
+  - compute.backendBuckets.create
+  - compute.backendBuckets.delete
+  - compute.backendBuckets.get
+  - compute.backendBuckets.getIamPolicy
+  - compute.backendBuckets.list
+  - compute.backendBuckets.update
+  - compute.backendBuckets.use
+  - compute.backendServices.create
+  - compute.backendServices.delete
+  - compute.backendServices.get
+  - compute.backendServices.setSecurityPolicy
+  - compute.backendServices.update
+  - compute.backendServices.use
+  - compute.globalAddresses.create
+  - compute.globalAddresses.delete
+  - compute.globalAddresses.get
+  - compute.globalAddresses.list
+  - compute.globalAddresses.setLabels
+  - compute.globalAddresses.use
+  - compute.globalForwardingRules.create
+  - compute.globalForwardingRules.delete
+  - compute.globalForwardingRules.get
+  - compute.globalForwardingRules.setLabels
+  - compute.globalForwardingRules.update
+  - compute.globalOperations.get
+  - compute.globalOperations.list
+  - compute.regionNetworkEndpointGroups.create
+  - compute.regionNetworkEndpointGroups.delete
+  - compute.regionNetworkEndpointGroups.get
+  - compute.regionNetworkEndpointGroups.use
+  - compute.regionOperations.get
+  - compute.regionOperations.getIamPolicy
+  - compute.regionOperations.list
+  - compute.resourcePolicies.getIamPolicy
+  - compute.securityPolicies.create
+  - compute.securityPolicies.delete
+  - compute.securityPolicies.get
+  - compute.securityPolicies.list
+  - compute.securityPolicies.setLabels
+  - compute.securityPolicies.update
+  - compute.securityPolicies.use
+  - compute.sslCertificates.get
+  - compute.sslCertificates.list
+  - compute.targetHttpProxies.create
+  - compute.targetHttpProxies.delete
+  - compute.targetHttpProxies.get
+  - compute.targetHttpProxies.list
+  - compute.targetHttpProxies.update
+  - compute.targetHttpProxies.use
+  - compute.targetHttpsProxies.create
+  - compute.targetHttpsProxies.delete
+  - compute.targetHttpsProxies.get
+  - compute.targetHttpsProxies.list
+  - compute.targetHttpsProxies.update
+  - compute.targetHttpsProxies.use
+  - compute.urlMaps.create
+  - compute.urlMaps.delete
+  - compute.urlMaps.get
+  - compute.urlMaps.list
+  - compute.urlMaps.update
+  - compute.urlMaps.use
+
+  # Serverless VPC Access and Memorystore for Redis (only used when CELERY_ENABLED is True)
+  - vpcaccess.connectors.create
+  - vpcaccess.connectors.delete
+  - vpcaccess.connectors.get
+  - vpcaccess.connectors.list
+  - vpcaccess.connectors.update
+  - vpcaccess.operations.get
+  - vpcaccess.operations.list
+  - redis.instances.create
+  - redis.instances.delete
+  - redis.instances.get
+  - redis.instances.list
+  - redis.instances.update
+  - redis.operations.get
+  - redis.operations.list
+
+  # Cloud Monitoring and Cloud Logging
+  - logging.logMetrics.create
+  - logging.logMetrics.delete
+  - logging.logMetrics.get
+  - logging.logMetrics.list
+  - logging.logMetrics.update
+  - monitoring.alertPolicies.create
+  - monitoring.alertPolicies.delete
+  - monitoring.alertPolicies.get
+  - monitoring.alertPolicies.list
+  - monitoring.alertPolicies.update
+  - monitoring.notificationChannels.create
+  - monitoring.notificationChannels.delete
+  - monitoring.notificationChannels.get
+  - monitoring.notificationChannels.list
+  - monitoring.notificationChannels.update
+  - monitoring.uptimeCheckConfigs.create
+  - monitoring.uptimeCheckConfigs.delete
+  - monitoring.uptimeCheckConfigs.get
+  - monitoring.uptimeCheckConfigs.list
+  - monitoring.uptimeCheckConfigs.update
