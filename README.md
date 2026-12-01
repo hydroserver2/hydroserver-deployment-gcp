@@ -614,7 +614,7 @@ security policy in `terraform/routing.tf`.
 ## Stage Data to a HydroServer Deployment
 
 1. Add a variable called **SOURCE_ENVIRONMENT** to the target environment's GitHub environment, with the source
-   environment name as its value.
+   environment name as its value. This isn't needed when restoring a specific backup (see below).
 2. Ensure **PREVENT_DATA_DELETION** in the target environment is set to `false`. The workflow will not run otherwise.
 3. If the source environment is in a different GCP project, grant the target environment's Terraform service account
    the following roles in the source project:
@@ -628,6 +628,15 @@ security policy in `terraform/routing.tf`.
 The workflow restores the source's latest Cloud SQL backup onto the target's instance, then resets the database
 password to the target's own, so HydroServer reconnects without configuration changes. It also copies the source's
 media files into the target's media bucket. The replacement is applied directly, without the plan and review steps.
+
+To restore a specific Cloud SQL backup instead, enter it in *backup* as `<project-id>:<instance>:<backup-id>` (e.g.,
+`my-project:hs-prod:1712345678901`). List an instance's backups and their IDs with
+`gcloud sql backups list --instance=<instance> --project=<project-id>`. To roll the target back to one of its own
+earlier backups, use the target's own project and instance (`hs-<environment>`). A backup in another project needs the
+roles from *Step 3*. **SOURCE_ENVIRONMENT** isn't needed, and media files aren't copied. The backup must be
+`SUCCESSFUL` and match what HydroServer expects: user `hsdbadmin`, database `hydroserver`, and the same PostgreSQL
+major version as **CLOUD_SQL_DATABASE_VERSION**. The target instance's disk must also be at least as large as the
+backup's instance's disk.
 
 ## Teardown a HydroServer Deployment
 

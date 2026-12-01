@@ -12,6 +12,11 @@ on:
         description: 'Type the environment name again to confirm.'
         type: string
         required: true
+      backup:
+        description: 'Optional: restore this Cloud SQL backup, as <project-id>:<instance>:<backup-id>, instead of the source environment''s latest backup. Media files aren''t copied.'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ jobs:
     env:
       SOURCE_ENVIRONMENT: ${{ vars.SOURCE_ENVIRONMENT }}
       PREVENT_DATA_DELETION: ${{ vars.PREVENT_DATA_DELETION }}
+      BACKUP: ${{ inputs.backup }}
     outputs:
       source_environment: ${{ steps.fetch-source-environment.outputs.source_environment }}
     steps:
@@ -52,7 +58,23 @@ jobs:
           fi
           echo "✅ PREVENT_DATA_DELETION is false. Proceeding."
 
+      - name: Check backup
+        if: inputs.backup != ''
+        shell: bash
+        run: |
+          # The project ID is everything before the last two colons, so domain-scoped project IDs
+          # (example.com:my-project) also work.
+          if [[ ! "$BACKUP" =~ ^([a-z0-9.:-]+):([a-z][a-z0-9-]*):([0-9]+)$ ]]; then
+            echo "❌ Backup '$BACKUP' must be <project-id>:<instance>:<backup-id>, such as my-project:hs-prod:1712345678901."
+            echo "   List an instance's backups and their IDs with"
+            echo "   'gcloud sql backups list --instance=<instance> --project=<project-id>'."
+            exit 1
+          fi
+          echo "✅ Restoring backup ${BASH_REMATCH[3]} of instance ${BASH_REMATCH[2]} in project ${BASH_REMATCH[1]}."
+          echo "   SOURCE_ENVIRONMENT is ignored and media files won't be copied."
+
       - name: Check source environment
+        if: inputs.backup == ''
         shell: bash
         run: |
           if [ -z "${SOURCE_ENVIRONMENT}" ]; then
@@ -63,12 +85,14 @@ jobs:
           fi
       - name: Get source environment name
         id: fetch-source-environment
+        if: inputs.backup == ''
         shell: bash
         run: |
           echo "source_environment=$SOURCE_ENVIRONMENT" >> $GITHUB_OUTPUT
 
   load-source-environment:
     needs: validate-source-environment
+    if: needs.validate-source-environment.outputs.source_environment != ''
     runs-on: ubuntu-latest
     environment: ${{ needs.validate-source-environment.outputs.source_environment }}
     env:
@@ -126,14 +150,19 @@ jobs:
 
     
   restore-database-backup:
-    needs: load-source-environment
+    needs: [validate-source-environment, load-source-environment]
+    if: >
+      always() &&
+      needs.validate-source-environment.result == 'success' &&
+      (needs.load-source-environment.result == 'success' || needs.load-source-environment.result == 'skipped')
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.environment }}
     env:
-      SOURCE_ENVIRONMENT: ${{ vars.SOURCE_ENVIRONMENT }}
+      SOURCE_ENVIRONMENT: ${{ needs.validate-source-environment.outputs.source_environment }}
       SOURCE_PROJECT_ID: ${{ needs.load-source-environment.outputs.source_project_id }}
       TARGET_ENVIRONMENT: ${{ github.event.inputs.environment }}
       TARGET_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      BACKUP: ${{ inputs.backup }}
     steps:
       - name: Configure GCP Credentials
         uses: google-github-actions/auth@v3
@@ -152,64 +181,74 @@ jobs:
         shell: bash
         run: |
           set -e
-          echo "🔄 Restoring Cloud SQL backup from ${SOURCE_ENVIRONMENT} to ${TARGET_ENVIRONMENT}..."
-
-          SOURCE_INSTANCE="hs-${SOURCE_ENVIRONMENT}"
           TARGET_INSTANCE="hs-${TARGET_ENVIRONMENT}"
 
-          echo "Fetching latest backup for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}..."
-          BACKUP_ID=$(gcloud sql backups list \
-            --project="${SOURCE_PROJECT_ID}" \
-            --instance="${SOURCE_INSTANCE}" \
-            --sort-by="~endTime" \
-            --limit=1 \
-            --format="value(id)")
+          if [[ -n "$BACKUP" ]]; then
+            # A specific backup, <project-id>:<instance>:<backup-id>. Checked in validate-source-environment.
+            BACKUP_ID="${BACKUP##*:}"
+            BACKUP_PROJECT_AND_INSTANCE="${BACKUP%:*}"
+            SOURCE_INSTANCE="${BACKUP_PROJECT_AND_INSTANCE##*:}"
+            SOURCE_PROJECT_ID="${BACKUP_PROJECT_AND_INSTANCE%:*}"
 
-          if [[ -z "$BACKUP_ID" ]]; then
-            echo "❌ No backups found for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}"
-            exit 1
+            echo "🔄 Restoring backup ${BACKUP_ID} of ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID} to ${TARGET_ENVIRONMENT}..."
+            if ! BACKUP_STATUS=$(gcloud sql backups describe "$BACKUP_ID" \
+              --project="${SOURCE_PROJECT_ID}" \
+              --instance="${SOURCE_INSTANCE}" \
+              --format="value(status)"); then
+              echo "❌ Backup ${BACKUP_ID} wasn't found for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}."
+              exit 1
+            fi
+            if [[ "$BACKUP_STATUS" != "SUCCESSFUL" ]]; then
+              echo "❌ Backup ${BACKUP_ID} has status '${BACKUP_STATUS}'. Only SUCCESSFUL backups can be restored."
+              exit 1
+            fi
+          else
+            SOURCE_INSTANCE="hs-${SOURCE_ENVIRONMENT}"
+            echo "🔄 Restoring Cloud SQL backup from ${SOURCE_ENVIRONMENT} to ${TARGET_ENVIRONMENT}..."
+
+            echo "Fetching latest backup for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}..."
+            BACKUP_ID=$(gcloud sql backups list \
+              --project="${SOURCE_PROJECT_ID}" \
+              --instance="${SOURCE_INSTANCE}" \
+              --filter="status=SUCCESSFUL" \
+              --sort-by="~endTime" \
+              --limit=1 \
+              --format="value(id)")
+
+            if [[ -z "$BACKUP_ID" ]]; then
+              echo "❌ No successful backups found for ${SOURCE_INSTANCE} in ${SOURCE_PROJECT_ID}"
+              exit 1
+            fi
           fi
 
           echo "Starting restore of backup ID ${BACKUP_ID} to ${TARGET_INSTANCE} in ${TARGET_PROJECT_ID}..."
-          gcloud sql backups restore "$BACKUP_ID" \
+          OPERATION=$(gcloud sql backups restore "$BACKUP_ID" \
             --backup-project="${SOURCE_PROJECT_ID}" \
             --backup-instance="${SOURCE_INSTANCE}" \
             --restore-instance="${TARGET_INSTANCE}" \
             --project="${TARGET_PROJECT_ID}" \
-            --async
+            --async \
+            --format="value(name)")
 
-          echo "Waiting for restore to complete..."
-          START_TIME=$(date +%s)
-          TIMEOUT=$((2 * 60 * 60))
-          
-          while true; do
-            STATUS=$(gcloud sql operations list \
-              --instance="${TARGET_INSTANCE}" \
-              --project="${TARGET_PROJECT_ID}" \
-              --filter="operationType:RESTORE_VOLUME" \
-              --sort-by="~startTime" \
-              --limit=1 \
-              --format="value(status)")
-          
-            if [[ "$STATUS" == "DONE" ]]; then
-              echo "✅ Restore finished."
-              break
-            elif [[ "$STATUS" == "PENDING" || "$STATUS" == "RUNNING" ]]; then
-              echo "Restore in progress..."
-            else
-              echo "❌ Unexpected status: $STATUS"
-              exit 1
-            fi
-            
-            CURRENT_TIME=$(date +%s)
-            ELAPSED=$((CURRENT_TIME - START_TIME))
-            if [[ $ELAPSED -ge $TIMEOUT ]]; then
-              echo "❌ Restore did not complete within 2 hours. Exiting."
-              exit 1
-            fi
-            
-            sleep 30
-          done
+          if [[ -z "$OPERATION" ]]; then
+            echo "❌ The restore didn't return an operation to wait on."
+            exit 1
+          fi
+
+          # Wait on this restore's own operation, up to 2 hours.
+          echo "Waiting for restore operation ${OPERATION} to complete..."
+          gcloud sql operations wait "$OPERATION" \
+            --project="${TARGET_PROJECT_ID}" \
+            --timeout=7200
+
+          RESTORE_ERROR=$(gcloud sql operations describe "$OPERATION" \
+            --project="${TARGET_PROJECT_ID}" \
+            --format="value(error.errors[0].message)")
+          if [[ -n "$RESTORE_ERROR" ]]; then
+            echo "❌ Restore failed: ${RESTORE_ERROR}"
+            exit 1
+          fi
+          echo "✅ Restore finished."
 
           echo "🔑 Fetching staging DB password from Secret Manager..."
           PASSWORD=$(gcloud secrets versions access latest \
